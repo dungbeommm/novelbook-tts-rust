@@ -1,0 +1,4 @@
+/target
+/ort-lib
+/tests/*.wav
+*.part
