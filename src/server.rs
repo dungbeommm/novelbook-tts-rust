@@ -73,7 +73,9 @@ fn handle(mut stream: std::net::TcpStream) {
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("").to_string();
+    let raw_path = parts.next().unwrap_or("").to_string();
+    // Strip any query string (HF's embed iframe adds ?__theme=... etc.)
+    let path = raw_path.split('?').next().unwrap_or("").to_string();
     let content_length: usize = head
         .lines()
         .find_map(|l| {
