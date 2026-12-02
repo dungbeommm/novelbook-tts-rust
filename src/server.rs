@@ -55,6 +55,42 @@ document.getElementById('go').onclick = async () => {
 };
 </script></body></html>"#;
 
+/// Run `novelbook-tts say ...` in a fresh child process and return the WAV.
+fn synthesize_subprocess(
+    engine: &str,
+    text: &str,
+    voice: Option<&str>,
+    lang: &str,
+) -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_path = std::env::temp_dir().join(format!("novelbook-tts-{}-{stamp}.wav", std::process::id()));
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["say", "--engine", engine, "--text", text, "--lang", lang, "--out"])
+        .arg(&out_path);
+    if let Some(v) = voice {
+        if !v.is_empty() {
+            cmd.args(["--voice", v]);
+        }
+    }
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    let result = if output.status.success() {
+        std::fs::read(&out_path).map_err(|e| e.to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("synthesis failed ({})", output.status)
+        } else {
+            stderr
+        })
+    };
+    let _ = std::fs::remove_file(&out_path);
+    result
+}
+
 fn urldecode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -226,11 +262,11 @@ fn handle(mut stream: std::net::TcpStream) {
                 return respond(&mut stream, "400 Bad Request", "text/plain", b"input is empty");
             }
             let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            match crate::synthesize(&model, &input, voice.as_deref(), &lang) {
-                Ok(res) => match crate::audio::wav_bytes(&res.samples, res.sample_rate) {
-                    Ok(wav) => respond(&mut stream, "200 OK", "audio/wav", &wav),
-                    Err(e) => respond(&mut stream, "500 Internal Server Error", "text/plain", e.as_bytes()),
-                },
+            // Synthesize in a child process: ONNX Runtime allows only ONE
+            // environment per process, and the upstream ViFast engine creates
+            // its own — in-process mixing breaks whichever engine runs second.
+            match synthesize_subprocess(&model, &input, voice.as_deref(), &lang) {
+                Ok(wav) => respond(&mut stream, "200 OK", "audio/wav", &wav),
                 Err(e) => respond(&mut stream, "500 Internal Server Error", "text/plain", e.as_bytes()),
             }
         }
