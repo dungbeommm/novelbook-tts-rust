@@ -1,0 +1,43 @@
+[package]
+name = "novelbook-tts"
+version = "0.1.0"
+edition = "2021"
+description = "Unified Vietnamese TTS in Rust: Korva, Supertonic, VieNeu Turbo, VieNeu Nano, Piper, ViFast"
+license = "MIT"
+
+[lib]
+name = "novelbook_tts"
+path = "src/lib.rs"
+
+[[bin]]
+name = "novelbook-tts"
+path = "src/main.rs"
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
+ndarray = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hound = "3.5"
+rand = "0.9"
+rand_distr = "0.5"
+unicode-normalization = "0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+ureq = { version = "3", features = ["rustls", "platform-verifier"] }
+sea-g2p-rs = { git = "https://github.com/pnnbao97/sea-g2p", default-features = false }
+
+# ViFast: dùng lại engine Rust của upstream (frontend âm tiết + acoustic + vocoder
+# orchestration viết bằng Rust trong chính repo vifast-oss/ViFastTts).
+vifasttts-engine = { git = "https://github.com/vifast-oss/ViFastTts", optional = true }
+vifasttts-ort = { git = "https://github.com/vifast-oss/ViFastTts", optional = true }
+vifasttts-text = { git = "https://github.com/vifast-oss/ViFastTts", optional = true }
+vifasttts-audio = { git = "https://github.com/vifast-oss/ViFastTts", optional = true }
+futures = { version = "0.3", optional = true }
+
+[features]
+default = []
+vifast-upstream = ["dep:vifasttts-engine", "dep:vifasttts-ort", "dep:vifasttts-text", "dep:vifasttts-audio", "dep:futures"]
+
+[profile.release]
+opt-level = 3
