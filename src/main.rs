@@ -19,8 +19,15 @@ fn main() {
         }
         "voices" => voices(&args[1..]),
         "say" => say(&args[1..]),
+        "serve" => {
+            let port: u16 = get(&args[1..], "--port")
+                .and_then(|p| p.parse().ok())
+                .or_else(|| std::env::var("PORT").ok().and_then(|p| p.parse().ok()))
+                .unwrap_or(7860);
+            novelbook_tts::server::serve(port)
+        }
         _ => {
-            eprintln!("usage: novelbook-tts <engines|voices|say> ...");
+            eprintln!("usage: novelbook-tts <engines|voices|say|serve> ...");
             2
         }
     };

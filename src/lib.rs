@@ -14,6 +14,7 @@
 
 pub mod audio;
 pub mod catalog;
+pub mod server;
 pub mod ort_env;
 pub mod download;
 pub mod espeak;
