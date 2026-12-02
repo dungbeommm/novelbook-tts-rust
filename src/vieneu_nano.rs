@@ -126,7 +126,16 @@ impl VieneuNanoEngine {
         )?;
         let null_ctx = out.into_iter().next().ok_or("text_encoder: no output")?;
 
-        let (voices, default_voice) = load_preset_voices()?;
+        let (mut voices, default_voice) = load_preset_voices()?;
+        // Merge the bucket package's 29 voices (best effort: the SDK presets
+        // keep priority on display-name keys; bucket voices are added under
+        // both their id and any display name not already taken).
+        if let Ok(bucket) = load_bucket_voices() {
+            for (id, name, voice) in bucket {
+                voices.entry(id).or_insert_with(|| voice.clone());
+                voices.entry(name).or_insert(voice);
+            }
+        }
         Ok(Self {
             s_text,
             s_dur: build_session(&root.join("duration_predictor.onnx"))?,
@@ -331,6 +340,101 @@ impl VieneuNanoEngine {
 /// Preset voices: SDK assets JSON (voices_v3_nano.json) when available
 /// (VIENEU_ASSETS_DIR or a local vieneu pip install), else the bucket
 /// package layout voices/<id>/{speaker.emb.txt, style.txt}.
+/// The 29 voices of the bucket package `vieneu-v3-nano-v4.zip`
+/// (id in the zip's `voices/<id>/` folders, display name from the catalog).
+pub const BUCKET_VOICES: &[(&str, &str)] = &[
+    ("minh_quan", "Minh Quân"),
+    ("minh_quan_pro", "Minh Quân Pro"),
+    ("adam_bua", "Adam bựa"),
+    ("truc_ly", "Trúc Ly"),
+    ("anh_khoi", "Anh Khôi"),
+    ("mai_anh", "Mai Anh"),
+    ("thuy_dung", "Thùy Dung"),
+    ("thien_tam_duc", "Thiền Tâm Đức"),
+    ("ngoc_huyen", "Ngọc Huyền"),
+    ("quang_son", "Quang Sơn"),
+    ("ngoc_tran", "Ngọc Trân"),
+    ("minh_duc", "Minh Đức"),
+    ("pham_tuyen", "Phạm Tuyên"),
+    ("thai_son", "Thái Sơn"),
+    ("xuan_vinh", "Xuân Vĩnh"),
+    ("thanh_binh", "Thanh Bình"),
+    ("ngoc_linh", "Ngọc Linh"),
+    ("doan_trang", "Đoan Trang"),
+    ("thuc_doan", "Thục Đoan"),
+    ("minh_triet", "Minh Triết"),
+    ("my_duyen", "Mỹ Duyên"),
+    ("quynh_anh", "Quỳnh Anh"),
+    ("duc_tri", "Đức Trí"),
+    ("kim_thanh", "Kim Thanh"),
+    ("adam", "Adam"),
+    ("manh_dung", "Mạnh Dũng"),
+    ("ai_han", "Ái Hân"),
+    ("huu_quan", "Hữu Quân"),
+    ("xuan_tien", "Xuân Tiên"),
+];
+
+fn parse_float_list(text: &str) -> Vec<f32> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .collect()
+}
+
+/// Load the bucket zip's voices: `voices/<id>/speaker.emb.txt` (192 floats)
+/// + `voices/<id>/style.txt` (50x256 floats), comma separated.
+pub fn load_bucket_voices() -> Result<Vec<(String, String, NanoVoice)>, String> {
+    use std::io::Read;
+    let root = crate::download::cache_root();
+    let zip_path = crate::download::bucket_file(
+        "tts/models/vieneu-nano/vieneu-v3-nano-v4.zip",
+        &root,
+    )?;
+    let file = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (id, name) in BUCKET_VOICES {
+        let (mut spk_txt, mut style_txt) = (String::new(), String::new());
+        if let Ok(mut e) = zip.by_name(&format!("voices/{id}/speaker.emb.txt")) {
+            e.read_to_string(&mut spk_txt).map_err(|e| e.to_string())?;
+        }
+        if let Ok(mut e) = zip.by_name(&format!("voices/{id}/style.txt")) {
+            e.read_to_string(&mut style_txt).map_err(|e| e.to_string())?;
+        }
+        let speaker_emb = parse_float_list(&spk_txt);
+        let style = parse_float_list(&style_txt);
+        if speaker_emb.len() == 192 && style.len() == 50 * 256 {
+            out.push((id.to_string(), name.to_string(), NanoVoice { speaker_emb, style }));
+        }
+    }
+    if out.is_empty() {
+        return Err("no bucket nano voices parsed".into());
+    }
+    Ok(out)
+}
+
+/// Full voice list for UI purposes: bucket voices (id + display name),
+/// then SDK preset names not already covered. Does not download the zip.
+pub fn voice_list() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = BUCKET_VOICES
+        .iter()
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect();
+    if let Ok((presets, _)) = load_preset_voices() {
+        let covered: std::collections::HashSet<&str> =
+            BUCKET_VOICES.iter().map(|(_, n)| *n).collect();
+        let mut extra: Vec<String> = presets
+            .keys()
+            .filter(|k| !covered.contains(k.as_str()))
+            .cloned()
+            .collect();
+        extra.sort();
+        for name in extra {
+            out.push((name.clone(), name));
+        }
+    }
+    out
+}
+
 pub fn load_preset_voices() -> Result<(HashMap<String, NanoVoice>, String), String> {
     if let Some(dir) = assets_dir() {
         let path = dir.join("voices_v3_nano.json");

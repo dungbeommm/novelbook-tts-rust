@@ -23,11 +23,26 @@ textarea{width:100%;height:90px}select,input{margin:.3rem 0}button{padding:.5rem
 <option>korva</option><option>supertonic</option><option>vieneu-turbo</option>
 <option>vieneu-nano</option><option>piper</option><option>vifast</option>
 </select></label><br>
-<label>Giọng <input id="voice" placeholder="(mặc định của engine)"></label><br>
+<label>Giọng <select id="voice"><option value="">(mặc định của engine)</option></select></label><br>
 <textarea id="text">Xin chào, đây là bản Rust của module NovelBook TTS.</textarea><br>
 <button id="go">Đọc</button> <span id="status"></span><br><br>
 <audio id="player" controls style="width:100%"></audio>
 <script>
+async function loadVoices() {
+  const sel = document.getElementById('voice');
+  sel.innerHTML = '<option value="">(mặc định của engine)</option>';
+  try {
+    const r = await fetch('/v1/voices?engine=' + encodeURIComponent(engine.value));
+    const d = await r.json();
+    for (const v of d.voices) {
+      const o = document.createElement('option');
+      o.value = v.id; o.textContent = v.name;
+      sel.appendChild(o);
+    }
+  } catch(e) {}
+}
+document.getElementById('engine').onchange = loadVoices;
+loadVoices();
 document.getElementById('go').onclick = async () => {
   const st = document.getElementById('status'); st.textContent = 'Đang tạo tiếng... (lần đầu mỗi engine sẽ tải model, hơi lâu)';
   try {
@@ -39,6 +54,65 @@ document.getElementById('go').onclick = async () => {
   } catch(e) { st.textContent = 'Lỗi: ' + e; }
 };
 </script></body></html>"#;
+
+fn urldecode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Full voice list per engine as (id, display name) pairs.
+fn voices_for(engine: &str) -> Result<Vec<(String, String)>, String> {
+    fn pairs(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter().map(|s| (s.to_string(), s.to_string())).collect()
+    }
+    match engine {
+        "korva" => Ok(pairs(&[
+            "bao_kim", "gia_bao", "hoang_nam", "huu_dat", "khanh_vy", "ngoc_huyen",
+            "phuong_linh", "quang_huy", "quynh_nhu", "thanh_phong",
+        ])),
+        "supertonic" => Ok(pairs(&[
+            "F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5",
+        ])),
+        "piper" => {
+            let mut keys: Vec<String> = crate::catalog::piper_model_files().keys().cloned().collect();
+            keys.sort();
+            Ok(keys.into_iter().map(|k| (k.clone(), k)).collect())
+        }
+        "vifast" => Ok(pairs(&["ngochuyen"])),
+        "vieneu-turbo" => {
+            let (voices, _) = crate::vieneu_turbo::load_preset_voices(1024)?;
+            let mut names: Vec<String> = voices.keys().cloned().collect();
+            names.sort();
+            Ok(names.into_iter().map(|n| (n.clone(), n)).collect())
+        }
+        "vieneu-nano" => Ok(crate::vieneu_nano::voice_list()),
+        other => Err(format!("unknown engine: {other}")),
+    }
+}
 
 fn respond(stream: &mut std::net::TcpStream, status: &str, ctype: &str, body: &[u8]) {
     let head = format!(
@@ -74,8 +148,11 @@ fn handle(mut stream: std::net::TcpStream) {
     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let raw_path = parts.next().unwrap_or("").to_string();
-    // Strip any query string (HF's embed iframe adds ?__theme=... etc.)
-    let path = raw_path.split('?').next().unwrap_or("").to_string();
+    // Split off any query string (HF's embed iframe adds ?__theme=... etc.)
+    let (path, query) = match raw_path.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_path.clone(), String::new()),
+    };
     let content_length: usize = head
         .lines()
         .find_map(|l| {
@@ -98,6 +175,34 @@ fn handle(mut stream: std::net::TcpStream) {
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()),
+        ("GET", "/v1/voices") => {
+            let engine = query
+                .split('&')
+                .find_map(|kv| kv.split_once('=').and_then(|(k, v)| (k == "engine").then(|| v.to_string())))
+                .unwrap_or_else(|| "korva".to_string());
+            let engine = urldecode(&engine);
+            match voices_for(&engine) {
+                Ok(voices) => {
+                    let items: Vec<String> = voices
+                        .iter()
+                        .map(|(id, name)| {
+                            format!(
+                                "{{\"id\":{},\"name\":{}}}",
+                                serde_json::Value::String(id.clone()),
+                                serde_json::Value::String(name.clone())
+                            )
+                        })
+                        .collect();
+                    let json = format!(
+                        "{{\"engine\":{},\"voices\":[{}]}}",
+                        serde_json::Value::String(engine),
+                        items.join(",")
+                    );
+                    respond(&mut stream, "200 OK", "application/json", json.as_bytes());
+                }
+                Err(e) => respond(&mut stream, "400 Bad Request", "text/plain", e.as_bytes()),
+            }
+        }
         ("GET", "/v1/models") => {
             let models: Vec<String> = crate::ENGINES
                 .iter()
